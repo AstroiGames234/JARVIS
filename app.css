@@ -216,3 +216,5 @@ body.wake-active::before { border-color: rgba(70, 161, 255, .86); opacity: 1; bo
   body.wake-active::before { animation: none; }
   .dock-control:hover, .dock-control.active { transform: none; }
 }
+
+.memory-location-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }.memory-location-row > span { min-width: 0; color: #7d9294; font-size: 9px; line-height: 1.4; overflow-wrap: anywhere; }.memory-location-row code { color: #b7d8d3; font: inherit; }.setting-block textarea { display: block; width: 100%; min-height: 76px; padding: 9px 10px; resize: vertical; border: 1px solid rgba(114, 164, 170, .23); border-radius: 3px; color: var(--text); background: #081219; font-family: inherit; font-size: 10px; line-height: 1.5; }.setting-block textarea::placeholder { color: #607577; }

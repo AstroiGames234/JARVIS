@@ -83,7 +83,7 @@ namespace JarvisBackground {
     }
 
     public static class TrayApp {
-        private enum ListenMode { WakeWord, StartingCommand, Command, Processing, AppOwnsMicrophone }
+        private enum ListenMode { WakeWord, Conversation, StartingCommand, Command, Processing, AppOwnsMicrophone }
         private static readonly object StateLock = new object();
         private static ListenMode mode = ListenMode.AppOwnsMicrophone;
         private static string pendingCommand = "";
@@ -91,6 +91,8 @@ namespace JarvisBackground {
         private static Icon customIcon;
         private static ContextMenuStrip menu;
         private static ToolStripMenuItem statusItem;
+        private static ToolStripMenuItem conversationModeItem;
+        private static bool conversationModeEnabled;
         private static System.Windows.Forms.Timer ownershipTimer;
         private static System.Windows.Forms.Timer eventTimer;
         private static volatile bool foregroundAppOwnsMicrophone = true;
@@ -131,6 +133,19 @@ namespace JarvisBackground {
             menu.Renderer = new ToolStripProfessionalRenderer(new JarvisDarkColorTable());
             statusItem = new ToolStripMenuItem("Listening for Jarvis") { Enabled = false, Checked = true, CheckOnClick = false };
             statusItem.ForeColor = Color.FromArgb(139, 194, 246);
+            conversationModeEnabled = ReadConversationPreference();
+            conversationModeItem = new ToolStripMenuItem("Conversation mode") { Checked = conversationModeEnabled };
+            conversationModeItem.Click += delegate {
+                bool enabled = !conversationModeItem.Checked;
+                string detail;
+                if (!SaveConversationPreference(enabled, out detail)) {
+                    ShowNotice("Conversation mode could not be changed. " + Short(detail));
+                    return;
+                }
+                conversationModeEnabled = enabled;
+                conversationModeItem.Checked = enabled;
+                CheckForegroundOwnership();
+            };
             ToolStripMenuItem show = new ToolStripMenuItem("Show J.A.R.V.I.S.");
             ToolStripMenuItem hide = new ToolStripMenuItem("Hide to background");
             ToolStripMenuItem microphoneSettings = new ToolStripMenuItem("Open microphone privacy settings");
@@ -140,6 +155,7 @@ namespace JarvisBackground {
             microphoneSettings.Click += delegate { OpenWindowsSettings("ms-settings:privacy-microphone"); };
             exit.Click += delegate { ExitJarvis(); };
             menu.Items.Add(statusItem);
+            menu.Items.Add(conversationModeItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(show);
             menu.Items.Add(hide);
@@ -160,8 +176,39 @@ namespace JarvisBackground {
             icon.DoubleClick += delegate { ShowJarvisWindow(); };
         }
 
+        private static bool ReadConversationPreference() {
+            try {
+                Dictionary<string, object> result = SendListenerRequest("/api/conversation-mode", "GET", null, 1200);
+                object enabled;
+                if (result != null && result.TryGetValue("enabled", out enabled) && enabled is bool) return (bool)enabled;
+            } catch { }
+            return conversationModeEnabled;
+        }
+
+        private static bool SaveConversationPreference(bool enabled, out string detail) {
+            try {
+                Dictionary<string, object> result = SendListenerRequest("/api/conversation-mode", "POST", new Dictionary<string, object> { { "enabled", enabled } }, 1500);
+                object saved;
+                if (result != null && result.TryGetValue("enabled", out saved) && saved is bool) {
+                    detail = "";
+                    return (bool)saved == enabled;
+                }
+                detail = "The local service did not confirm the setting.";
+                return false;
+            } catch (Exception error) {
+                detail = error.Message;
+                return false;
+            }
+        }
+
+        private static bool IsConversationModeCommand(string text) {
+            return Regex.IsMatch(text ?? "", @"^(?:please\s+)?(?:turn\s+(?:on|off)|enable|disable|start|stop)\s+conversation\s+mode[.!?]*$", RegexOptions.IgnoreCase);
+        }
+
         private static string ListeningStatus() {
-            return "Listening for Jarvis in the tray with offline Whisper. Spoken replies use the local J.A.R.V.I.S. voice.";
+            return conversationModeEnabled
+                ? "Conversation mode is on. The tray is listening to each spoken request with offline Whisper."
+                : "Listening for Jarvis in the tray with offline Whisper. Spoken replies use the local J.A.R.V.I.S. voice.";
         }
 
         private static bool TrySpeakLocal(string text) {
@@ -311,6 +358,8 @@ namespace JarvisBackground {
         }
 
         private static void CheckForegroundOwnership() {
+            conversationModeEnabled = ReadConversationPreference();
+            if (conversationModeItem != null && conversationModeItem.Checked != conversationModeEnabled) conversationModeItem.Checked = conversationModeEnabled;
             bool active = false;
             try {
                 HttpWebRequest request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:48123/api/foreground/status");
@@ -335,8 +384,8 @@ namespace JarvisBackground {
             ListenMode current;
             lock (StateLock) current = mode;
             if (current == ListenMode.AppOwnsMicrophone) {
-                lock (StateLock) { mode = ListenMode.WakeWord; pendingCommand = ""; }
-                current = ListenMode.WakeWord;
+                current = conversationModeEnabled ? ListenMode.Conversation : ListenMode.WakeWord;
+                lock (StateLock) { mode = current; pendingCommand = ""; }
             }
             lock (StateLock) current = mode;
             if (current == ListenMode.Processing || current == ListenMode.StartingCommand) return;
@@ -351,18 +400,25 @@ namespace JarvisBackground {
                     if (icon != null) icon.Text = "J.A.R.V.I.S. — voice setup needed";
                     return;
                 }
-                if (!isRunning && current == ListenMode.WakeWord) {
+                bool currentIsConversation = current == ListenMode.Conversation;
+                bool needsModeSwitch = (current == ListenMode.WakeWord || currentIsConversation) && currentIsConversation != conversationModeEnabled;
+                if ((!isRunning || needsModeSwitch) && (current == ListenMode.WakeWord || currentIsConversation)) {
                     string detail;
-                    if (!SetWhisperMode("wake", out detail)) {
+                    string listenMode = conversationModeEnabled ? "command" : "wake";
+                    if (!SetWhisperMode(listenMode, out detail)) {
                         ReportStatus(false, Short(detail), false, false);
                         if (statusItem != null) statusItem.Text = "Offline voice unavailable";
                         if (icon != null) icon.Text = "J.A.R.V.I.S. — offline voice unavailable";
                         return;
                     }
+                    current = conversationModeEnabled ? ListenMode.Conversation : ListenMode.WakeWord;
+                    lock (StateLock) mode = current;
                     isListening = false;
                 }
-                if (statusItem != null) { statusItem.Text = isListening ? "Listening for Jarvis in background" : "Starting offline voice listener"; statusItem.Checked = true; }
-                if (icon != null) icon.Text = isListening ? "J.A.R.V.I.S. — listening in background" : "J.A.R.V.I.S. — starting voice listener";
+                string trayStatus = conversationModeEnabled ? "Conversation mode listening in background" : "Listening for Jarvis in background";
+                string trayStarting = conversationModeEnabled ? "Starting conversation mode listener" : "Starting offline voice listener";
+                if (statusItem != null) { statusItem.Text = isListening ? trayStatus : trayStarting; statusItem.Checked = true; }
+                if (icon != null) icon.Text = isListening ? "J.A.R.V.I.S. — " + trayStatus : "J.A.R.V.I.S. — " + trayStarting;
                 ReportStatus(true, ListeningStatus(), false, true);
             } catch (Exception error) {
                 ReportStatus(false, Short(error.Message), false, false);
@@ -382,17 +438,31 @@ namespace JarvisBackground {
                     return;
                 }
                 string detail;
-                if (!SetWhisperMode("wake", out detail)) throw new InvalidOperationException(detail);
+                conversationModeEnabled = ReadConversationPreference();
+                bool conversation = conversationModeEnabled;
+                UpdateConversationModeItem(conversation);
+                string listenMode = conversation ? "command" : "wake";
+                if (!SetWhisperMode(listenMode, out detail)) throw new InvalidOperationException(detail);
                 lock (StateLock) {
-                    mode = ListenMode.WakeWord;
+                    mode = conversation ? ListenMode.Conversation : ListenMode.WakeWord;
                     pendingCommand = "";
                 }
-                UpdateTrayStatus("Starting offline voice listener", "J.A.R.V.I.S. — starting voice listener", true);
+                string label = conversation ? "Conversation mode listening in background" : "Starting offline voice listener";
+                UpdateTrayStatus(label, "J.A.R.V.I.S. — " + label, true);
                 ReportStatus(true, ListeningStatus(), false, true);
             } catch (Exception error) {
                 ReportStatus(false, Short(error.Message), foregroundAppOwnsMicrophone, true);
                 ShowNotice("Wake listening stopped. " + Short(error.Message));
             }
+        }
+
+        private static void UpdateConversationModeItem(bool enabled) {
+            if (menu == null || menu.IsDisposed || conversationModeItem == null) return;
+            if (menu.InvokeRequired) {
+                try { menu.BeginInvoke(new MethodInvoker(delegate { UpdateConversationModeItem(enabled); })); } catch { }
+                return;
+            }
+            conversationModeItem.Checked = enabled;
         }
 
         private static void UpdateTrayStatus(string label, string tooltip, bool isChecked) {
@@ -468,14 +538,20 @@ namespace JarvisBackground {
             string sourceMode = eventData.TryGetValue("mode", out rawMode) && rawMode is string ? (string)rawMode : "";
             if (kind == "timeout") {
                 if (sourceMode == "command") {
-                    lock (StateLock) mode = ListenMode.WakeWord;
-                    if (!TrySpeakLocal("I didn’t catch that, sir. Say Jarvis when you’re ready.")) ShowLocalSpeechUnavailable();
+                    if (!conversationModeEnabled) {
+                        if (!TrySpeakLocal("I didn’t catch that, sir. Say Jarvis when you’re ready.")) ShowLocalSpeechUnavailable();
+                    }
                     RestoreWakeListening("I’m listening again, sir.");
                 }
                 return;
             }
             if (kind != "recognized" || String.IsNullOrWhiteSpace(text)) return;
             if (sourceMode == "wake") {
+                if (IsConversationModeCommand(text)) {
+                    lock (StateLock) { mode = ListenMode.Processing; pendingCommand = text; }
+                    ThreadPool.QueueUserWorkItem(delegate { ProcessCommand(text); });
+                    return;
+                }
                 Match wake = Regex.Match(text, @"^(?:(?:hey|hay|ay)\s+)?(?:jarvis|jervis|jarvus|jarviss|jarviz|jaarvis|jarvys|jarves|jarvies|jharvis|jarvish|javis|jarvy|jarvin|jarvee|jar\s+vis|jar\s+viz|j[\s.-]*a[\s.-]*r[\s.-]*v[\s.-]*i[\s.-]*s)\b[\s,.:;!?-]*(.*)$", RegexOptions.IgnoreCase);
                 if (!wake.Success) return;
                 string command = wake.Groups[1].Value.Trim();

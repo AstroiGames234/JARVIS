@@ -7,6 +7,7 @@ $KokoroRoot = Join-Path $Root 'kokoro-multi-lang-v1_0'
 $AsrRoot = Join-Path $Root 'whisper-base.en'
 $VoicePackage = Join-Path $Root 'node_modules\sherpa-onnx-node'
 $MicPackage = Join-Path $Root 'node_modules\node-cpal'
+$DiscordPackage = Join-Path $Root 'node_modules\discord.js'
 $Archive = Join-Path $env:TEMP 'JARVIS-kokoro-multi-lang-v1_0.tar.bz2'
 $ModelUrl = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2'
 
@@ -42,9 +43,9 @@ Write-Host "Downloading the local $Model model through Ollama. This is about 3.1
 if ($LASTEXITCODE -ne 0) { throw 'Ollama could not download the model. Confirm Ollama is running and try again.' }
 
 Write-Host 'Installing the local speech engine and microphone driver…' -ForegroundColor Cyan
-& $Npm.Source install --prefix $Root --no-save --no-package-lock 'sherpa-onnx-node' 'node-cpal'
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $VoicePackage) -or -not (Test-Path -LiteralPath $MicPackage)) {
-  throw 'Could not install the local speech engine or microphone driver. Check your internet connection and run Setup-Local-AI.cmd again.'
+& $Npm.Source install --prefix $Root --no-save --no-package-lock 'sherpa-onnx-node' 'node-cpal' 'discord.js'
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $VoicePackage) -or -not (Test-Path -LiteralPath $MicPackage) -or -not (Test-Path -LiteralPath $DiscordPackage)) {
+  throw 'Could not install the local speech engine, microphone driver, or Discord support. Check your internet connection and run Setup-Local-AI.cmd again.'
 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -89,5 +90,5 @@ Write-Host 'Preparing instant “Yes, sir?” replies in each British voice…' 
 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the instant wake acknowledgements.' }
 
 Write-Host ''
-Write-Host 'Local AI, offline Whisper speech recognition, and Kokoro voice setup is complete. Restart J.A.R.V.I.S., then compare the British voices in Preferences.' -ForegroundColor Green
+Write-Host 'Local AI, offline Whisper speech recognition, Kokoro voices, and Discord support are installed. Restart J.A.R.V.I.S., then configure Discord in Preferences.' -ForegroundColor Green
 Read-Host 'Press Enter to close'

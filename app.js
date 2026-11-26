@@ -33,6 +33,7 @@
   let backgroundVoiceReady = false;
   let backgroundVoiceMessage = 'Waiting for the Windows tray listener.';
   let waitingForCommand = false;
+  let conversationMode = storageGet('jarvis.conversationMode') === 'true';
   let speaking = false;
   let recognition = null;
   let foregroundSpeechSupported = false;
@@ -180,14 +181,21 @@
     const voiceAction = appOwnsMic && enabled
       ? (foregroundListening || foregroundRecognitionStarting ? 'Pause voice listening' : 'Retry voice listening')
       : (enabled ? 'Pause voice listening' : 'Resume voice listening');
+    const conversationAction = conversationMode ? 'Turn off conversation mode' : 'Turn on conversation mode';
+    $('#conversationModeButton').classList.toggle('active', conversationMode);
+    $('#conversationModeButton').setAttribute('aria-pressed', String(conversationMode));
+    $('#conversationModeButton').setAttribute('aria-label', conversationAction);
+    $('#conversationModeButton').title = conversationAction;
     $('#listenBtn').classList.toggle('enabled', enabled);
     $('#listenBtn').setAttribute('aria-pressed', String(enabled));
     $('#listenBtn').setAttribute('aria-label', voiceAction);
     $('#listenBtn').title = voiceAction;
     if (appOwnsMic) {
-      $('#listenLabel').textContent = !foregroundHandoffReady ? 'WAITING FOR MICROPHONE' : foregroundRecognitionStarting ? 'CONNECTING APP MICROPHONE' : foregroundListening ? 'LISTENING IN APP' : foregroundListeningWanted ? 'RECONNECTING APP VOICE' : 'APP LISTENING PAUSED';
+      $('#listenLabel').textContent = !foregroundHandoffReady ? 'WAITING FOR MICROPHONE' : foregroundRecognitionStarting ? 'CONNECTING APP MICROPHONE' : foregroundListening ? (conversationMode ? 'CONVERSATION MODE' : 'LISTENING IN APP') : foregroundListeningWanted ? 'RECONNECTING APP VOICE' : 'APP LISTENING PAUSED';
       const hint = foregroundRecognitionError || (waitingForCommand
         ? 'I am listening for your request now, sir.'
+        : foregroundListening && conversationMode
+        ? 'Conversation mode is on. I am listening to each thing you say, sir.'
         : foregroundListening
         ? 'The open app is listening directly for “Jarvis”, sir.'
         : !foregroundHandoffReady
@@ -197,14 +205,14 @@
             : foregroundListeningWanted
               ? 'App voice is reconnecting and will resume listening automatically, sir.'
               : 'App voice is paused. Click the microphone button to resume listening.');
-      const appStatus = waitingForCommand ? 'AWAITING YOUR COMMAND' : foregroundListening ? 'LISTENING FOR “JARVIS” IN APP' : foregroundRecognitionStarting ? 'CONNECTING MICROPHONE' : (pending || speaking) ? 'PROCESSING REQUEST' : !foregroundListeningWanted ? 'APP VOICE PAUSED' : foregroundRecognitionError ? 'APP VOICE NEEDS ATTENTION' : !foregroundHandoffReady ? 'WAITING FOR MICROPHONE' : 'RESTARTING APP LISTENER';
+      const appStatus = waitingForCommand ? 'AWAITING YOUR COMMAND' : foregroundListening && conversationMode ? 'CONVERSATION MODE ACTIVE' : foregroundListening ? 'LISTENING FOR “JARVIS” IN APP' : foregroundRecognitionStarting ? 'CONNECTING MICROPHONE' : (pending || speaking) ? 'PROCESSING REQUEST' : !foregroundListeningWanted ? 'APP VOICE PAUSED' : foregroundRecognitionError ? 'APP VOICE NEEDS ATTENTION' : !foregroundHandoffReady ? 'WAITING FOR MICROPHONE' : 'RESTARTING APP LISTENER';
       setCoreStatus(appStatus, foregroundListening ? 'active' : foregroundRecognitionError ? 'warn' : (pending || speaking) ? 'thinking' : 'idle', hint);
     } else if (backgroundVoiceReady && document.visibilityState === 'visible') {
-      $('#listenLabel').textContent = 'TRAY LISTENING';
-      setCoreStatus(foregroundRecognitionError ? 'APP MICROPHONE UNAVAILABLE' : 'TRAY LISTENING FOR “JARVIS”', foregroundRecognitionError ? 'warn' : 'active', foregroundRecognitionError || 'The app could not take the microphone, so the tray listener is active. Click the microphone button to retry, sir.');
+      $('#listenLabel').textContent = conversationMode ? 'CONVERSATION MODE' : 'TRAY LISTENING';
+      setCoreStatus(foregroundRecognitionError ? 'APP MICROPHONE UNAVAILABLE' : conversationMode ? 'CONVERSATION MODE ACTIVE' : 'TRAY LISTENING FOR “JARVIS”', foregroundRecognitionError ? 'warn' : 'active', foregroundRecognitionError || (conversationMode ? 'Conversation mode is on. The tray is listening to each thing you say, sir.' : 'The app could not take the microphone, so the tray listener is active. Click the microphone button to retry, sir.'));
     } else if (backgroundVoiceReady) {
-      $('#listenLabel').textContent = 'LISTENING IN BACKGROUND';
-      setCoreStatus('LISTENING FOR “JARVIS”', 'active', 'The app is hidden; the tray listener is handling “Jarvis”, sir.');
+      $('#listenLabel').textContent = conversationMode ? 'CONVERSATION MODE' : 'LISTENING IN BACKGROUND';
+      setCoreStatus(conversationMode ? 'CONVERSATION MODE ACTIVE' : 'LISTENING FOR “JARVIS”', 'active', conversationMode ? 'Conversation mode is on; the tray is listening to each thing you say, sir.' : 'The app is hidden; the tray listener is handling “Jarvis”, sir.');
     } else {
       $('#listenLabel').textContent = 'VOICE SETUP NEEDED';
       const hint = foregroundRecognitionError || backgroundVoiceMessage;
@@ -334,7 +342,7 @@
       const response = await fetch('/api/foreground/listener/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: waitingForCommand ? 'command' : 'wake' })
+        body: JSON.stringify({ mode: waitingForCommand || conversationMode ? 'command' : 'wake' })
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || `Offline speech listener returned HTTP ${response.status}.`);
@@ -432,6 +440,13 @@
   function handleForegroundTranscript(rawTranscript) {
     const transcript = String(rawTranscript || '').trim().replace(/\s+/g, ' ');
     if (!transcript || pending || speaking) return;
+    if (requestedConversationMode(transcript) !== null || conversationMode) {
+      waitingForCommand = false;
+      clearTimeout(foregroundCommandTimer);
+      pauseForegroundRecognition();
+      dispatchForegroundCommand(transcript);
+      return;
+    }
     if (waitingForCommand) {
       waitingForCommand = false;
       clearTimeout(foregroundCommandTimer);
@@ -678,10 +693,10 @@
     addMessage(userText, 'user');
     const thinkingRow = setThinking(true);
     try {
-      const result = await postJson('/api/open-app', { app: app.id });
+      const result = await postJson('/api/open-app', { app: app.id, command: userText });
       thinkingRow?.remove();
       setThinking(false);
-      respond(`Opening ${result.label}, sir.`);
+      respond(result.response || `Opening ${result.label}, sir.`);
     } catch (error) {
       thinkingRow?.remove();
       setThinking(false);
@@ -694,10 +709,10 @@
     addMessage(userText, 'user');
     const thinkingRow = setThinking(true);
     try {
-      await postJson('/api/search', { query });
+      const result = await postJson('/api/search', { query, command: userText });
       thinkingRow?.remove();
       setThinking(false);
-      respond(`I’ve opened a web search for “${query}”, sir.`);
+      respond(result.response || `I’ve opened a web search for “${query}”, sir.`);
     } catch (error) {
       thinkingRow?.remove();
       setThinking(false);
@@ -785,20 +800,131 @@
     await askLocalModel(text, image);
   }
 
+  function looksLikeMemoryCommand(text) {
+    const command = text.trim();
+    return /^(?:please\s+)?(?:remember(?:\s+that)?|save\s+(?:this\s+)?to\s+memory(?:\s+that)?|keep\s+in\s+mind(?:\s+that)?|forget(?:\s+that)?|delete from memory|remove from memory)\b/i.test(command)
+      || /^(?:please\s+)?(?:show(?: me)? (?:my )?(?:long[- ]term )?memory|list saved memories)[.!?]*$/i.test(command);
+  }
+  async function handleMemoryCommand(rawText) {
+    if (!looksLikeMemoryCommand(rawText)) return false;
+    addMessage(rawText, 'user');
+    const thinkingRow = setThinking(true);
+    try {
+      const result = await postJson('/api/memory/command', { command: rawText });
+      thinkingRow?.remove();
+      setThinking(false);
+      respond(result.response);
+    } catch (error) {
+      thinkingRow?.remove();
+      setThinking(false);
+      respond(error.message, true);
+      toast(error.message, true);
+    }
+    return true;
+  }
+
+  function requestedConversationMode(text) {
+    const command = String(text || '').trim().replace(/[.!?]+$/, '');
+    if (/^(?:please\s+)?(?:turn\s+on|enable|start)\s+conversation\s+mode$/i.test(command)) return true;
+    if (/^(?:please\s+)?(?:turn\s+off|disable|stop)\s+conversation\s+mode$/i.test(command)) return false;
+    return null;
+  }
+
+  async function applyConversationMode(enabled) {
+    const next = enabled === true;
+    const changed = conversationMode !== next;
+    conversationMode = next;
+    storageSet('jarvis.conversationMode', String(conversationMode));
+    $('#conversationModeEnabled').checked = conversationMode;
+    updateVoiceButton();
+    if (changed && foregroundMicOwner && foregroundListeningWanted && !foregroundCommandInFlight && !pending && !speaking) {
+      pauseForegroundRecognition();
+      resumeRecognition();
+    }
+  }
+
+  async function saveConversationMode(enabled) {
+    const result = await postJson('/api/conversation-mode', { enabled });
+    await applyConversationMode(result.enabled);
+    return result.enabled;
+  }
+
+  async function syncConversationMode() {
+    try {
+      const response = await fetch('/api/conversation-mode', { cache: 'no-store' });
+      if (!response.ok) return;
+      const result = await response.json();
+      if (typeof result.enabled === 'boolean') await applyConversationMode(result.enabled);
+    } catch { /* The cached setting remains in use while the local server reconnects. */ }
+  }
+
+  async function toggleConversationMode(enabled) {
+    try {
+      const current = await saveConversationMode(enabled);
+      toast(current
+        ? 'Conversation mode is on. J.A.R.V.I.S. will listen without the wake phrase.'
+        : 'Conversation mode is off. Say “Jarvis” before a request.');
+    } catch (error) {
+      $('#conversationModeEnabled').checked = conversationMode;
+      toast(error.message, true);
+    }
+  }
+
+  async function archiveLocalExchange(userText, assistantText, source = 'local-action') {
+    try {
+      const result = await postJson('/api/memory/archive', { userText, assistantText, source });
+      return result.response || assistantText;
+    } catch (error) {
+      console.error('Conversation archive write failed:', error);
+      return assistantText + ' I could not save this exchange to your local archive, sir.';
+    }
+  }
+  async function sendDesktopCommand(rawText) {
+    addMessage(rawText, 'user');
+    const thinkingRow = setThinking(true);
+    try {
+      const result = await postJson('/api/assistant-command', { command: rawText });
+      thinkingRow?.remove();
+      setThinking(false);
+      respond(result.response || 'Done, sir.');
+    } catch (error) {
+      thinkingRow?.remove();
+      setThinking(false);
+      respond(error.message, true);
+    }
+  }
   async function handleCommand(rawText, source = 'typed') {
     const text = rawText.trim().replace(/\s+/g, ' ');
     if (!text || pending) return;
     const commandText = text.replace(/^(?:please\s+|can you\s+|could you\s+|would you\s+)/i, '');
+    if (/^(?:(?:move\s+(?:(?:my|the)\s+)?(?:mouse|cursor)|(?:right|double|left)?\s*click|scroll\s+(?:up|down)|type\s+|press\s+|kill all\b|close (?:all|every)\b|confirm (?:kill all|close all|shutdown|shut down)|cancel(?: kill all| close all| shutdown| pc shutdown)?|(?:shut\s*down|shutdown|turn off|power off)\b)/i.test(commandText)) {
+      await sendDesktopCommand(text);
+      return;
+    }
+    if (await handleMemoryCommand(text)) return;
+    const requestedMode = requestedConversationMode(text);
+    if (requestedMode !== null) {
+      addMessage(rawText, 'user');
+      try {
+        const result = await postJson('/api/assistant-command', { command: rawText });
+        await applyConversationMode(requestedMode);
+        respond(result.response);
+      } catch (error) {
+        respond(error.message, true);
+        toast(error.message, true);
+      }
+      return;
+    }
     if (/^(?:enable|turn on|start|open)\s+(?:the\s+)?camera\b/i.test(commandText)) {
       addMessage(rawText, 'user');
       const started = await startCamera();
-      if (started) respond('Camera is on, sir. The preview is local until you ask me to inspect a still frame.');
+      if (started) respond(await archiveLocalExchange(rawText, 'Camera is on, sir. The preview is local until you ask me to inspect a still frame.', 'camera-control'));
       return;
     }
     if (/^(?:disable|turn off|stop|close)\s+(?:the\s+)?camera\b/i.test(commandText)) {
       addMessage(rawText, 'user');
       stopCamera();
-      respond('Camera disabled, sir.');
+      respond(await archiveLocalExchange(rawText, 'Camera disabled, sir.', 'camera-control'));
       return;
     }
     if (/(?:what|tell me|describe).*(?:see|camera|looking at)|(?:look at|inspect)\s+(?:the\s+)?camera/i.test(commandText)) {
@@ -821,6 +947,7 @@
       return;
     }
     if (source === 'voice' && /^(?:stop listening|go quiet|disable voice)$/i.test(text)) {
+      await archiveLocalExchange(rawText, 'Voice listening was stopped, sir.', 'voice-control');
       stopListening();
       return;
     }
@@ -830,16 +957,178 @@
   function loadSettingsToForm() {
     $('#modelSelect').value = settings.model;
     $('#speakReplies').checked = settings.speak;
+    $('#conversationModeEnabled').checked = conversationMode;
     $('#jarvisVoice').value = String(settings.voiceId);
     $('#fullscreenEnabled').checked = settings.fullscreen;
     $('#startupButton').textContent = storageGet('jarvis.startup') === 'true' ? 'DISABLE STARTUP' : 'ENABLE STARTUP';
   }
 
+  function renderMemorySettings(state) {
+    $('#memoryFilePath').textContent = state.file;
+    $('#memoryHistoryPath').textContent = state.historyFile;
+    $('#memoryEditor').value = state.entries.join('\n');
+    $('#memoryStatus').textContent = state.entries.length + (state.entries.length === 1 ? ' saved note.' : ' saved notes.') + ' Automatic conversation archive is on.';
+  }
+  async function syncMemorySettings() {
+    const status = $('#memoryStatus');
+    status.textContent = 'Loading saved notes…';
+    status.classList.remove('error');
+    try {
+      const response = await fetch('/api/memory', { cache: 'no-store' });
+      const state = await response.json();
+      if (!response.ok) throw new Error(state.error || 'Memory settings could not be read.');
+      renderMemorySettings(state);
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add('error');
+    }
+  }
+
+  async function chooseMemoryFolder() {
+    const button = $('#chooseMemoryFolder');
+    const status = $('#memoryStatus');
+    button.disabled = true;
+    status.textContent = 'Choose a folder in the Windows dialog…';
+    status.classList.remove('error');
+    try {
+      const state = await postJson('/api/memory/choose-folder', {});
+      if (state.cancelled) {
+        status.textContent = 'Folder selection cancelled. Existing memory was kept.';
+      } else {
+        renderMemorySettings(state);
+        status.textContent = 'Memory will be saved in the selected folder.';
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add('error');
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function clearConversationArchive() {
+    if (!window.confirm('Clear the saved conversation archive? This will not remove your manually saved notes.')) return;
+    const button = $('#clearConversationHistory');
+    const status = $('#memoryStatus');
+    button.disabled = true;
+    status.textContent = 'Clearing the conversation archive…';
+    status.classList.remove('error');
+    try {
+      const state = await postJson('/api/memory/history/clear', {});
+      renderMemorySettings(state);
+      status.textContent = 'Conversation archive cleared. Saved notes were kept.';
+      toast('Conversation archive cleared, sir.');
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add('error');
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+  async function saveMemorySettings() {
+    const button = $('#saveMemory');
+    const status = $('#memoryStatus');
+    const entries = $('#memoryEditor').value.split(/\r?\n/).map((entry) => entry.trim()).filter(Boolean);
+    button.disabled = true;
+    status.textContent = 'Saving memory…';
+    status.classList.remove('error');
+    try {
+      const state = await postJson('/api/memory', { entries });
+      renderMemorySettings(state);
+      toast('Long-term memory saved, sir.');
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add('error');
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function renderDiscordBotStatus(state) {
+    const status = $('#discordBotStatus');
+    if (!status) return;
+    status.classList.remove('error');
+    if (state.error) {
+      status.textContent = state.error;
+      status.classList.add('error');
+    } else if (state.connected) {
+      status.textContent = state.status || ('Connected as ' + state.botName + '. Use /ask in Discord.');
+    } else if (state.configured) {
+      status.textContent = state.status || 'Bot token saved. Connect to use /ask.';
+    } else {
+      status.textContent = 'Not configured. Create a Discord bot and paste its token.';
+    }
+    $('#discordDisconnect').disabled = !state.configured || !state.enabled && !state.connected;
+    if (state.ownerConfigured && !$('#discordOwnerUserId').value) {
+      $('#discordOwnerUserId').placeholder = 'Your Discord User ID is saved';
+    }
+  }
+
+  async function syncDiscordBotStatus() {
+    try {
+      const response = await fetch('/api/discord/status', { cache: 'no-store' });
+      const state = await response.json();
+      if (!response.ok) throw new Error(state.error || 'Could not read Discord bot status.');
+      renderDiscordBotStatus(state);
+    } catch (error) {
+      const status = $('#discordBotStatus');
+      status.textContent = error.message;
+      status.classList.add('error');
+    }
+  }
+
+  async function connectDiscordBot() {
+    const button = $('#discordConnect');
+    const status = $('#discordBotStatus');
+    const ownerUserId = $('#discordOwnerUserId').value.trim();
+    const token = $('#discordBotToken').value.trim();
+    const body = {};
+    if (ownerUserId) body.ownerUserId = ownerUserId;
+    if (token) body.token = token;
+    button.disabled = true;
+    status.textContent = 'Saving settings and connecting…';
+    status.classList.remove('error');
+    try {
+      const state = await postJson('/api/discord/config', body);
+      $('#discordBotToken').value = '';
+      $('#discordOwnerUserId').value = '';
+      renderDiscordBotStatus(state);
+      toast('Discord bot connected, sir.');
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add('error');
+      toast(error.message, true);
+      await syncDiscordBotStatus();
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function disconnectDiscordBot() {
+    const button = $('#discordDisconnect');
+    button.disabled = true;
+    try {
+      const state = await postJson('/api/discord/stop', {});
+      renderDiscordBotStatus(state);
+      toast('Discord bot disconnected, sir.');
+    } catch (error) {
+      $('#discordBotStatus').textContent = error.message;
+      $('#discordBotStatus').classList.add('error');
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
   function showSettings() {
     try {
       loadSettingsToForm();
       openDialog(settingsDialog);
       syncLocalModelStatus();
+      syncMemorySettings();
+      syncDiscordBotStatus();
     } catch (error) {
       toast(`Preferences could not open: ${error.message}`, true);
     }
@@ -960,6 +1249,8 @@
   }
 
   $('#listenBtn').addEventListener('click', toggleForegroundListening);
+  $('#conversationModeButton').addEventListener('click', () => toggleConversationMode(!conversationMode));
+  $('#conversationModeEnabled').addEventListener('change', () => toggleConversationMode($('#conversationModeEnabled').checked));
   $('#composerMic').addEventListener('click', () => { unlockAudioOutput(); startListening(); });
   document.addEventListener('pointerdown', unlockAudioOutput, { once: true, capture: true });
   document.addEventListener('keydown', unlockAudioOutput, { once: true, capture: true });
@@ -982,6 +1273,9 @@
     }
   });
   $('#saveSettings').addEventListener('click', saveSettings);
+  $('#chooseMemoryFolder').addEventListener('click', chooseMemoryFolder);
+  $('#clearConversationHistory').addEventListener('click', clearConversationArchive);
+  $('#saveMemory').addEventListener('click', saveMemorySettings);
   $('#testVoice').addEventListener('click', () => {
     unlockAudioOutput();
     settings.voiceId = Number($('#jarvisVoice').value);
@@ -989,6 +1283,8 @@
     speak('Good evening, sir. All systems are online and ready.', true);
   });
   $('#checkLocalAI').addEventListener('click', syncLocalModelStatus);
+  $('#discordConnect').addEventListener('click', connectDiscordBot);
+  $('#discordDisconnect').addEventListener('click', disconnectDiscordBot);
   $('#wakeInfo').addEventListener('click', () => openDialog(infoDialog));
   $('#closeInfo').addEventListener('click', () => closeDialog(infoDialog));
   $('#clearChat').addEventListener('click', () => {
@@ -1096,8 +1392,11 @@
   pollBackgroundSpeech();
   setInterval(pollBackgroundSpeech, 750);
   syncLocalModelStatus();
+  syncDiscordBotStatus();
   syncStartupState();
   syncFullscreenPreference();
+  syncConversationMode();
+  setInterval(syncConversationMode, 2000);
   updateClock();
   setInterval(updateClock, 15_000);
 })();
